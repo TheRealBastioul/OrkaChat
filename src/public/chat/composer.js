@@ -35,7 +35,7 @@ export function openComposer(store, chat, name, onSent) {
   let saving = false;
 
   const listId = `mentions-${chat.id}`;
-  const editor = openEditor({ label: `Message to ${name}`, listId, onInput, onKey, onMove: () => mentions.suggest(), onLeave: () => mentions.close() });
+  const editor = openEditor({ label: `Message to ${name}`, listId, onInput, onKey, onImages, onMove: () => mentions.suggest(), onLeave: () => mentions.close() });
   const mentions = openMentions({ store, chat, editor, listId, onPerson: (person) => (editing ?? chat).mentions.push(person) });
   const sendButton = el("button", { type: "submit", class: "send", "aria-label": "Send" }, icon("send"));
   const picker = el("input", { type: "file", multiple: true, accept: ACCEPTED, hidden: true, change: onPick });
@@ -61,10 +61,19 @@ export function openComposer(store, chat, name, onSent) {
   function onPick() {
     const picked = [...picker.files];
     picker.value = "";
+    addFiles(picked, false);
+  }
+
+  function onImages(images) {
+    if (editing || chat.encrypted === null) return fail("Images can't be added to this message.");
+    addFiles(images, true);
+  }
+
+  function addFiles(picked, pasted) {
     const text = pickProblem(picked, chat.files.length);
     fail(text);
     if (text) return;
-    chat.files = [...chat.files, ...toDrafts(picked)];
+    chat.files = [...chat.files, ...toDrafts(picked, pasted)];
     render();
     editor.focus();
   }

@@ -88,7 +88,7 @@ function nodesOf(content) {
   return out;
 }
 
-export function openEditor({ label, listId, onInput, onKey, onMove, onLeave }) {
+export function openEditor({ label, listId, onInput, onKey, onImages, onMove, onLeave }) {
   let isLocked = false;
   let isNew = true;
 
@@ -105,7 +105,7 @@ export function openEditor({ label, listId, onInput, onKey, onMove, onLeave }) {
     keydown: onKeyDown,
     click: onMove,
     blur: onLeave,
-    paste: (e) => place(e, e.clipboardData),
+    paste: takePaste,
     drop: (e) => place(e, e.dataTransfer),
   });
   const buttons = TOOLS.map((tool) => {
@@ -144,6 +144,15 @@ export function openEditor({ label, listId, onInput, onKey, onMove, onLeave }) {
     e.preventDefault();
     const text = data.getData("text/plain").replace(/\r\n?/g, "\n");
     if (text && !isLocked) run("insertText", text);
+  }
+
+  function takePaste(e) {
+    const { files, types } = e.clipboardData;
+    const images = [...files].filter((f) => f.type.startsWith("image/"));
+    const isRichText = types.includes("text/plain") && types.includes("text/html");
+    if (!images.length || isRichText) return place(e, e.clipboardData);
+    e.preventDefault();
+    if (!isLocked) onImages(images);
   }
 
   function putCaret(node, offset) {

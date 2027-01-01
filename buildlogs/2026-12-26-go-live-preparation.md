@@ -39,3 +39,5 @@ Get everything ready so OrkaChat can be deployed to Cloudflare's free plan by fo
 - R2's bucket-only keys don't work with Cloudflare's REST API, so the upload Action uses the S3 API.
 - OrkaVault's Hybrid theme had light text on a light background: its old tokens lacked Hybrid's colors.
 - Checked by comparing computed styles, old against new, in headless Firefox with generated markup. OrkaAuth's production build pulled the file from R2. No app's screens were looked at by Claude; OrkaVault couldn't be built in the VM. The old CSS is in each app's `css-backup-2026-12-27` folder (the user moved at least one to `ref/`).
+- Pasting images: a screenshot had to be saved as a file before it could be sent.
+- Pictures in the chat: each one had to be opened with the Preview button to be seen. Neither picture change was run or typechecked when this was written.

@@ -11,6 +11,7 @@ const MAX_NAME_CHARS = 255;
 const MAX_TEXT_CHARS = 200_000;
 const TRANSFER_WITHIN = 180_000;
 const KEEP_URL_MS = 60_000;
+const MAX_KEPT = 30;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const KEY = /^[A-Za-z0-9+/]{43}=$/;
 const DRIVE_ID = /^[\w-]{10,200}$/;
@@ -41,7 +42,7 @@ export function pickProblem(picked, count) {
   return large ? `${large.name} is larger than 10 MB.` : "";
 }
 
-export const toDrafts = (picked) => picked.map((file) => ({ id: null, key: null, encrypted: null, name: file.name, size: file.size, file }));
+export const toDrafts = (picked, pasted) => picked.map((file) => ({ id: null, key: null, encrypted: null, name: file.name, size: file.size, file, pasted }));
 
 async function transfer(chatId, path, options) {
   const res = await fetch(`/api/conversations/${chatId}/files/${path}`, { ...options, headers: { ...userHeader(), ...options?.headers }, signal: AbortSignal.timeout(TRANSFER_WITHIN) });
@@ -60,6 +61,7 @@ export async function uploadFiles(chatId, drafts, encrypted) {
     const path = encrypted ? id : `${id}?name=${encodeURIComponent(draft.name)}`;
     await transfer(chatId, path, { method: "PUT", headers: { "content-type": "application/octet-stream" }, body: sealed });
     Object.assign(draft, { id, key, encrypted });
+    if (isPicture(draft)) keepPicture(id, Promise.resolve(draft.file));
   }
   return drafts.map(({ id, name, size, key }) => (encrypted ? { id, name, size, key } : { id, name, size }));
 }
@@ -73,6 +75,38 @@ async function openFile(chatId, { id, key, name }, isPreview) {
   const res = await transfer(chatId, id);
   const plain = await unsealFile(id, key, new Uint8Array(await res.arrayBuffer()));
   return new Blob([plain], { type: mime });
+}
+
+const isPicture = ({ name }) => typeOf(name).preview === "image";
+
+const kept = new Map();
+
+function keepPicture(id, blob) {
+  kept.delete(id);
+  kept.set(id, blob);
+  if (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value);
+  return blob;
+}
+
+function openPicture(chatId, file) {
+  const blob = kept.get(file.id) ?? openFile(chatId, file);
+  blob.catch(() => kept.delete(file.id));
+  return keepPicture(file.id, blob);
+}
+
+const whenSeen = new WeakMap();
+let seen;
+
+function onSeen(node, run) {
+  seen ??= new IntersectionObserver((changes) => {
+    for (const { target, isIntersecting } of changes) {
+      if (!isIntersecting) continue;
+      seen.unobserve(target);
+      whenSeen.get(target)();
+    }
+  });
+  whenSeen.set(node, run);
+  seen.observe(node);
 }
 
 function save(blob, name) {
@@ -106,9 +140,27 @@ const card = (file, ...rest) => el("div", { class: "file" }, icon("doc"), el("sp
 
 const button = (name, label, click) => el("button", { type: "button", class: "iconbtn", "aria-label": label, "data-tip": label, click }, icon(name));
 
-export const fileNames = (files) => files.length > 0 && el("div", { class: "files" }, ...files.map((f) => card(f)));
+const sending = (draft) => (isPicture(draft) && draft.file ? el("div", { class: "shot" }, el("div", { class: "frame" }, pictureOf(draft)), card(draft)) : card(draft));
 
-export const fileChips = (files, onRemove) => files.map((f) => card(f, button("close", `Remove ${f.name}`, () => onRemove(f))));
+export const fileNames = (files) => files.length > 0 && el("div", { class: "files" }, ...files.map(sending));
+
+const pictures = new WeakMap();
+
+function pictureOf(draft) {
+  if (!pictures.has(draft)) {
+    const url = URL.createObjectURL(draft.file);
+    const free = () => URL.revokeObjectURL(url);
+    pictures.set(draft, el("img", { src: url, alt: draft.name, load: free, error: free }));
+  }
+  return pictures.get(draft);
+}
+
+export function fileChips(files, onRemove) {
+  const remove = (f) => button("close", `Remove ${f.name}`, () => onRemove(f));
+  const thumbs = files.filter((f) => f.pasted).map((f) => el("div", { class: "thumb" }, pictureOf(f), remove(f)));
+  const cards = files.filter((f) => !f.pasted).map((f) => card(f, remove(f)));
+  return thumbs.length ? [el("div", { class: "thumbs" }, ...thumbs), ...cards] : cards;
+}
 
 const driveLink = (name, label, href) => outside(href, { class: "iconbtn", "aria-label": label, "data-tip": label }, icon(name));
 
@@ -120,7 +172,47 @@ function driveLinks({ name, drive_id }) {
   ];
 }
 
+function pictureFrame(chatId, file, click) {
+  const frame = el("button", { type: "button", class: "frame", "aria-label": `Enlarge ${file.name}`, click });
+  const fail = () => frame.replaceChildren(el("span", {}, "The picture couldn't be shown."));
+  const show = (blob) => {
+    const url = URL.createObjectURL(blob);
+    const free = () => URL.revokeObjectURL(url);
+    const onError = () => {
+      free();
+      fail();
+    };
+    frame.replaceChildren(el("img", { src: url, alt: "", load: free, error: onError }));
+  };
+  onSeen(frame, () =>
+    openPicture(chatId, file).then(show, (err) => {
+      console.error("could not show a picture:", err);
+      fail();
+    }),
+  );
+  return { frame, show };
+}
+
+function pictureCard(parent, chatId, file, inDrive) {
+  const problem = errorLine("span");
+  const use = (work) => async () => {
+    showError(problem, "");
+    try {
+      const blob = await openPicture(chatId, file);
+      if (!frame.querySelector("img")) show(blob);
+      await work(blob);
+    } catch (err) {
+      console.error("could not open a file:", err);
+      showError(problem, "The file couldn't be opened. Try again.");
+    }
+  };
+  const download = use((blob) => save(blob, file.name));
+  const { frame, show } = pictureFrame(chatId, file, use((blob) => preview(parent, blob, file, download)));
+  return el("div", { class: "shot" }, frame, card(file, button("download", `Download ${file.name}`, download), ...(inDrive && !file.key ? driveLinks(file) : []), problem));
+}
+
 function fileCard(parent, chatId, file, inDrive) {
+  if (isPicture(file)) return pictureCard(parent, chatId, file, inDrive);
   const problem = errorLine("span");
   const use = (work, isPreview = false) => async () => {
     for (const b of buttons) b.disabled = true;
